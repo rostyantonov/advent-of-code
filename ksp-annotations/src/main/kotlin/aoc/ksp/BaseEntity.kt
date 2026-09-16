@@ -68,8 +68,22 @@ object BaseEntity {
     ): T? = asNullableEnum<T>(collection[name]?.value ?: return null)
 
     /**
+     * [raw] read as a [T] constant, for the enum entities whose whole token is the constant and so
+     * have no named group to read.
+     */
+    inline fun <reified T : Enum<T>> asEnum(raw: String): T =
+        asNullableEnum<T>(raw)
+            ?: throw IllegalArgumentException(
+                "'$raw' is not a ${T::class.simpleName}; expected one of " +
+                    acceptedTokens(T::class.java).joinToString(", "),
+            )
+
+    /**
      * [raw] read as a [T] constant, normalised the way input text tends to differ from Kotlin
      * naming: case is ignored and spaces stand in for underscores ("turn on" -> TURN_ON).
+     *
+     * The single normalisation rule for both entry points, so a field enum and an entity enum cannot
+     * disagree about what a token means.
      */
     inline fun <reified T : Enum<T>> asNullableEnum(raw: String): T? {
         @Suppress("UNCHECKED_CAST")
@@ -84,7 +98,7 @@ object BaseEntity {
 
     /**
      * How input text is folded onto a token: case is ignored and spaces stand in for underscores,
-     * so "turn on" reaches TURN_ON.
+     * so "turn on" reaches TURN_ON and "l" reaches an `@StructureName("L")`.
      *
      * Public only because [asNullableEnum] is inline; nothing outside [BaseEntity] needs to call it.
      */
@@ -93,6 +107,12 @@ object BaseEntity {
     /**
      * The normalised token of every constant of [type], mapped to the constant itself.
      *
+     * A constant is spelled by its own name unless [StructureName] gives it one - the alias replaces
+     * the name rather than joining it, exactly as it does for a sealed subclass discriminator, so
+     * `@StructureName("L") Left` answers to "L" and not to "LEFT". The processor rejects two
+     * constants claiming one token at compile time, so the last-wins here is unreachable from
+     * generated code.
+     *
      * Cached per enum class: the table is derived by reflection, and the same enum is read once per
      * input line otherwise.
      *
@@ -100,7 +120,10 @@ object BaseEntity {
      */
     fun tokenTable(type: Class<out Enum<*>>): Map<String, Enum<*>> =
         tokenTables.computeIfAbsent(type) {
-            type.enumConstants.orEmpty().associateBy { constant -> normaliseToken(constant.name) }
+            type.enumConstants.orEmpty().associateBy { constant ->
+                val alias = type.getField(constant.name).getAnnotation(StructureName::class.java)?.value
+                normaliseToken(alias ?: constant.name)
+            }
         }
 
     private val tokenTables = ConcurrentHashMap<Class<out Enum<*>>, Map<String, Enum<*>>>()
